@@ -208,7 +208,7 @@
 </div>
 
 <script>
-const API_URL = "https://script.google.com/macros/s/AKfycbwos-LkNnv_7Jgi0mIpoz7erPctRuATNT4EpzkZ3vh5xPviPnVt0auh3fqp9_Cc5-LfOg/exec";
+const API_URL = "https://script.google.com/macros/s/AKfycbw8lEHt5XDUyKPPYKRQMkSwSgh1nUVfOAVOnNLZevbvz0_-JR18DP_gzakXK2taHfzusA/exec";
 const UMBRAL_APTA = 71, UMBRAL_APOYO = 41;
 const MENSAJES = [
   "Lee cada pregunta con calma antes de responder.",
@@ -394,7 +394,7 @@ async function iniciarExamen(materia) {
       return;
     }
   }
-  examen = { materia: materia, preguntas: preguntas, respuestas: {}, i: 0, envio: uuid(), activo: true, confirmando: false };
+  examen = { materia: materia, preguntas: preguntas, respuestas: {}, i: 0, envio: uuid(), activo: true, confirmando: false, faltas: 0, cambios: 0, copias: 0 };
   $("levelCards").style.display = "none";
   mostrarEstado("");
   protegerExamen();
@@ -452,25 +452,40 @@ function avisar(t) {
 function protegerExamen() {
   if (protegido) return;
   protegido = true;
-  ["copy", "cut", "paste", "contextmenu", "dragstart", "drop"].forEach(ev => {
+  ["contextmenu", "dragstart", "drop"].forEach(ev => {
     document.addEventListener(ev, e => {
-      if (examen && examen.activo) { e.preventDefault(); avisar("No se permite copiar ni pegar."); }
+      if (examen && examen.activo) e.preventDefault();
+    }, true);
+  });
+  ["copy", "cut", "paste"].forEach(ev => {
+    document.addEventListener(ev, e => {
+      if (examen && examen.activo) { e.preventDefault(); registrarFalta("Intentó copiar o pegar", "copia"); }
     }, true);
   });
   document.addEventListener("keydown", e => {
     if (!(examen && examen.activo)) return;
     const k = String(e.key || "").toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && ["c", "x", "v", "p", "s", "u"].indexOf(k) !== -1) { e.preventDefault(); avisar("No se permite copiar ni pegar."); }
-    if (e.shiftKey && k === "insert") { e.preventDefault(); avisar("No se permite pegar."); }
+    if ((e.ctrlKey || e.metaKey) && ["c", "x", "v"].indexOf(k) !== -1) { e.preventDefault(); registrarFalta("Intentó copiar o pegar", "copia"); }
+    else if ((e.ctrlKey || e.metaKey) && ["p", "s", "u"].indexOf(k) !== -1) { e.preventDefault(); avisar("Esa acción no está permitida durante el examen."); }
+    if (e.shiftKey && k === "insert") { e.preventDefault(); registrarFalta("Intentó pegar", "copia"); }
   }, true);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) alCambiar("Salió de la pestaña o de la aplicación");
+    if (document.hidden) registrarFalta("Salió de la pestaña o de la aplicación", "cambio");
   });
-  window.addEventListener("blur", () => alCambiar("Cambió de ventana o de escritorio"));
+  window.addEventListener("blur", () => registrarFalta("Cambió de ventana o de escritorio", "cambio"));
 }
 
-function alCambiar(motivo) {
-  if (examen && examen.activo) finalizar(motivo + " (envío automático)");
+let ultimaFalta = 0;
+function registrarFalta(motivo, tipo) {
+  if (!(examen && examen.activo)) return;
+  const ahora = Date.now();
+  if (ahora - ultimaFalta < 1500) return;
+  ultimaFalta = ahora;
+  examen.faltas = (examen.faltas || 0) + 1;
+  if (tipo === "copia") examen.copias = (examen.copias || 0) + 1;
+  else examen.cambios = (examen.cambios || 0) + 1;
+  if (examen.faltas >= 2) { finalizar(motivo + " (envío automático)"); return; }
+  avisar("Te queda una oportunidad. A la siguiente el examen se envía automáticamente.");
 }
 
 function normMatC(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^0+(?=\d)/, ""); }
@@ -501,6 +516,8 @@ async function finalizar(motivo) {
     grupo: usuario.grupo,
     materia: examen.materia,
     motivo: motivo,
+    cambios: examen.cambios || 0,
+    copias: examen.copias || 0,
     ids: examen.preguntas.map(q => q.id),
     respuestas: examen.preguntas.map(q => ({ id: q.id, valor: examen.respuestas[q.id] === undefined ? null : examen.respuestas[q.id] }))
   };
@@ -573,14 +590,14 @@ function renderResultados() {
   const rows = cache.filter(r => (!g || String(r.grupo) === g) && (!m || String(r.materia) === m));
   if (!rows.length) { $("resultsTableWrap").innerHTML = "<div class='hint'>No hay resultados con estos filtros.</div>"; return; }
   rows.sort((a, b) => String(a.grupo).localeCompare(String(b.grupo), "es", { numeric: true }) || String(a.nombre).localeCompare(String(b.nombre), "es"));
-  let html = "<table><thead><tr><th>Grupo</th><th>Nombre</th><th>Matrícula</th><th>Materia</th><th>Puntaje %</th><th>Buenas</th><th>Malas</th><th>Fecha</th><th>Calificación</th><th>Motivo</th><th>Respuestas</th><th>Acciones</th></tr></thead><tbody>";
+  let html = "<table><thead><tr><th>Grupo</th><th>Nombre</th><th>Matrícula</th><th>Materia</th><th>Puntaje %</th><th>Buenas</th><th>Malas</th><th>Fecha</th><th>Calificación</th><th>Cambios de pestaña</th><th>Intentos de copiar</th><th>Motivo</th><th>Respuestas</th><th>Acciones</th></tr></thead><tbody>";
   let grupoAnt = null;
   rows.forEach(r => {
     const gr = String(r.grupo || "");
     if (gr !== grupoAnt) {
       const del = rows.filter(x => String(x.grupo || "") === gr);
       const prom = Math.round(del.reduce((s, x) => s + (Number(x.puntaje) || 0), 0) / del.length);
-      html += "<tr class='grupo'><td colspan='12'><strong>Grupo " + esc(gr || "sin grupo") + "</strong> · " + del.length + " alumna(s) · promedio " + prom + "%</td></tr>";
+      html += "<tr class='grupo'><td colspan='14'><strong>Grupo " + esc(gr || "sin grupo") + "</strong> · " + del.length + " alumna(s) · promedio " + prom + "%</td></tr>";
       grupoAnt = gr;
     }
     const idx = cache.indexOf(r);
@@ -588,6 +605,7 @@ function renderResultados() {
       "<td>" + (r.puntaje || 0) + "</td><td>" + (r.aciertos || 0) + "</td><td>" + ((r.total || 0) - (r.aciertos || 0)) + "</td>" +
       "<td>" + esc(r.fecha) + "</td>" +
       "<td>" + (r.calificacion === "IA" ? "IA" + (r.proveedor ? " (" + esc(r.proveedor) + ")" : "") : "Palabras clave") + "</td>" +
+      "<td>" + ((r.areas && r.areas.cambios) || 0) + "</td><td>" + ((r.areas && r.areas.copias) || 0) + "</td>" +
       "<td>" + esc(r.motivo) + "</td>" +
       "<td><button class='main-btn' onclick='verRespuestas(" + idx + ")'>Ver respuestas</button></td>" +
       "<td><button class='main-btn' onclick='borrarResultado(" + idx + ")'>Borrar</button></td></tr>";
